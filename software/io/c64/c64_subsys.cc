@@ -528,7 +528,22 @@ int C64_Subsys :: dma_load_raw_buffer(uint16_t offset, uint8_t *buffer, int leng
         c64->client->release_host(); // disconnect from user interface
         c64->release_ownership();
     }
-    if(!c64->is_stopped()) {
+
+    // On the U64, the DIRECT_DMA path reaches C64 RAM (internal BRAM) without halting the CPU:
+    // it preempts CPU memory cycles at higher priority (the same path the REU uses), rather than
+    // asserting /DMA and freezing the 6510 for the whole transfer. So for plain-RAM transfers we
+    // can skip the stop entirely, which avoids both the stop-acquisition wait (hunting for a safe
+    // bad line) and the wholesale freeze/resume that perturbs timing-sensitive C64 code -- e.g.
+    // an NMI-driven $D418 audio DAC streamed from the host.
+    //
+    // I/O space ($D000-$DFFF: SID/VIC/CIA registers + color RAM) is still register-mapped through
+    // this window, so any transfer touching it keeps the existing stop path. Cartridge products
+    // have no DIRECT_DMA, so the CAPAB_ULTIMATE64 check leaves their behaviour unchanged.
+    bool range_is_ram = (offset >= 0xE000) ||
+                        (((uint32_t)offset + (uint32_t)length) <= 0xD000);
+    bool may_skip_stop = range_is_ram && (getFpgaCapabilities() & CAPAB_ULTIMATE64);
+
+    if(!may_skip_stop && !c64->is_stopped()) {
         c64->stop(false);
         i_stopped_it = true;
     }
